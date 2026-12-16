@@ -1,0 +1,65 @@
+name: autopost
+
+on:
+  schedule:
+    - cron: "7 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Sirf check karo, kuch post na karo (true/false)"
+        required: false
+        default: "true"
+      post_now:
+        description: "Is reel ko abhi post karo (sheet ka 'reel' naam, jaise test). Khali = aam schedule"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: autopost
+  cancel-in-progress: false
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Post due reels
+        env:
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          VIDEO_BASE_URL: ${{ vars.VIDEO_BASE_URL }}
+          MAX_LATE_HOURS: ${{ vars.MAX_LATE_HOURS }}
+          MAX_POSTS_PER_RUN: ${{ vars.MAX_POSTS_PER_RUN }}
+          IG_TOKEN_DATE: ${{ vars.IG_TOKEN_DATE }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+          POST_NOW: ${{ github.event_name == 'workflow_dispatch' && inputs.post_now || '' }}
+        run: python3 autopost.py
+
+      - name: Save status in schedule.csv
+        if: always()
+        run: |
+          if git diff --quiet -- schedule.csv; then
+            echo "Sheet mein koi tabdeeli nahi."
+            exit 0
+          fi
+          git config user.name "autopost-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add schedule.csv
+          git commit -m "status update $(TZ=Asia/Karachi date '+%d %b %Y %H:%M')"
+          for i in 1 2 3; do
+            git pull --rebase && git push && exit 0
+            sleep 10
+          done
+          echo "Status save nahi hua (shayad aap ne isi waqt sheet badli). Sheet dekh lein."
+          exit 1
