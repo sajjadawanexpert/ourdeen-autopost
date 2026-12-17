@@ -36,6 +36,7 @@ import csv
 import datetime as dt
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -247,6 +248,44 @@ class Instagram:
 
 # ---------------------------------------------------------------- YouTube
 
+# YouTube settings for every upload (YouTube Data API v3, videos.insert):
+#   categoryId 27 = Education, Urdu text and audio, made for kids = no,
+#   containsSyntheticMedia = yes (AI voice: "altered or synthetic content" label).
+YT_CATEGORY = os.environ.get("YT_CATEGORY_ID", "27")
+YT_LANGUAGE = os.environ.get("YT_LANGUAGE", "ur")
+
+
+def youtube_tags(r):
+    """Tags: the youtube_tags column if the sheet has one, else the hashtags in the description."""
+    raw = (r.get("youtube_tags") or "").strip()
+    if raw:
+        words = [t.strip().lstrip("#") for t in raw.split(",")]
+    else:
+        words = re.findall(r"#(\w+)", r.get("youtube_description") or "")
+    tags, total = [], 0
+    for t in words:
+        if len(t) < 2 or len(t) > 100 or t.lower() in (x.lower() for x in tags):
+            continue
+        cost = len(t) + (2 if " " in t else 0) + (1 if tags else 0)
+        if total + cost > 450:  # YouTube allows 500 in total; keep a margin
+            break
+        tags.append(t)
+        total += cost
+    return tags
+
+
+def youtube_meta(title, description, privacy, tags=None):
+    snippet = {"title": title, "description": description, "categoryId": YT_CATEGORY,
+               "defaultLanguage": YT_LANGUAGE, "defaultAudioLanguage": YT_LANGUAGE}
+    if tags:
+        snippet["tags"] = tags
+    return {
+        "snippet": snippet,
+        "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False,
+                   "containsSyntheticMedia": True},
+    }
+
+
 class YouTube:
     def __init__(self, client_id, client_secret, refresh_token):
         self.client_id = client_id
@@ -278,11 +317,8 @@ class YouTube:
             raise ApiError(f"YouTube channel check {code}: {short(j)}")
         return items[0]["snippet"]["title"] if items else "(channel ka naam nahi mila)"
 
-    def upload(self, path, title, description, privacy):
-        meta = {
-            "snippet": {"title": title, "description": description, "categoryId": "22"},
-            "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False},
-        }
+    def upload(self, path, title, description, privacy, tags=None):
+        meta = youtube_meta(title, description, privacy, tags)
         size = os.path.getsize(path)
         code, hdrs, raw = http(
             "POST",
@@ -529,7 +565,7 @@ def post_youtube(yt, r, path):
     privacy = (r.get("youtube_privacy") or "public").strip().lower()
     if privacy not in ("public", "unlisted", "private"):
         raise ApiError(f"youtube_privacy '{privacy}' ghalat hai (public, unlisted ya private)")
-    link = yt.upload(path, title, desc, privacy)
+    link = yt.upload(path, title, desc, privacy, youtube_tags(r))
     r["youtube_status"] = f"done | {link} | {stamp()}"
     log(f"  YouTube: done {link} ({privacy})")
 
@@ -573,6 +609,15 @@ def dry_run(rows, ig, yt):
             except ApiError as e:
                 problems.append(str(e))
                 log(f"  {e}")
+        if "youtube_status" in pending:
+            m = youtube_meta((r.get("youtube_title") or "").strip() or name, "", (r.get("youtube_privacy") or "public").strip().lower(), youtube_tags(r))
+            sn, st = m["snippet"], m["status"]
+            log(f"  YouTube: '{sn['title']}' ({len(sn['title'])} harf) | {st['privacyStatus']} | category {sn['categoryId']} | zabaan {sn['defaultLanguage']}"
+                f" | bachon ke liye: nahi | AI label: haan | tags: {', '.join(sn.get('tags', [])) or '-'}")
+            if not (r.get("youtube_description") or "").strip():
+                problems.append(f"{name}: youtube_description khali hai")
+            if len(sn["title"]) > 100:
+                problems.append(f"{name}: YouTube title 100 harf se lamba hai")
         upcoming.append(name)
         if len(upcoming) >= 5 and not POST_NOW:
             log("\n(sirf agli 5 dikhayi hain)")
