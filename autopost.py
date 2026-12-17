@@ -46,6 +46,10 @@ from zoneinfo import ZoneInfo
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCHEDULE = os.environ.get("SCHEDULE_FILE", os.path.join(HERE, "schedule.csv"))
 VIDEO_DIR = os.environ.get("VIDEO_DIR", os.path.join(HERE, "videos"))
+# Agar videos galti se .github/workflows/videos mein upload hui hon, to wahan se le lo.
+_ALT_DIR = os.path.join(HERE, ".github", "workflows", "videos")
+if "VIDEO_DIR" not in os.environ and not os.path.isdir(VIDEO_DIR) and os.path.isdir(_ALT_DIR):
+    VIDEO_DIR = _ALT_DIR
 PKT = ZoneInfo("Asia/Karachi")
 IG_HOST = "https://graph.instagram.com"
 IG_VERSION = os.environ.get("IG_API_VERSION", "v25.0")
