@@ -2,7 +2,7 @@ name: autopost
 
 on:
   schedule:
-    - cron: "7 * * * *"
+    - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -27,6 +27,9 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Always take the newest sheet, so a run that waited in line never posts a reel twice.
+          ref: main
 
       - uses: actions/setup-python@v5
         with:
