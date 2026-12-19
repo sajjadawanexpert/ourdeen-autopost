@@ -17,6 +17,9 @@ Status values (one column per platform):
   failed | <error>   failed twice; fix the problem, then clear the cell to try again
   late | ...         its time passed more than MAX_LATE_HOURS ago; clear the cell to post it
   done | <link> | <time>   posted
+  scheduled | <link> | <publish time> | <time>
+                     YouTube only: uploaded early as private; YouTube itself makes it
+                     public at its time (status.publishAt). Never uploaded again.
 
 Environment (GitHub secrets / variables):
   IG_ACCESS_TOKEN                      Instagram long-lived token (60 days)
@@ -26,6 +29,8 @@ Environment (GitHub secrets / variables):
                                        raw.githubusercontent.com link of this repo's videos/ folder
   MAX_LATE_HOURS     (optional, 12)    don't post anything more than this many hours late
   MAX_POSTS_PER_RUN  (optional, 3)
+  YT_AHEAD_HOURS     (optional, 30)    upload a public YouTube reel this many hours early,
+                                       scheduled with YouTube's own publish time (0 = off)
   IG_TOKEN_DATE      (optional)        date the Instagram token was made, e.g. 2026-12-20;
                                        from day 50 one run a day fails, so GitHub emails a reminder
   DRY_RUN=1                            check keys, files and links; post nothing, change nothing
@@ -68,6 +73,7 @@ def env_int(name, default):
 
 MAX_LATE_HOURS = env_int("MAX_LATE_HOURS", 12)
 MAX_POSTS_PER_RUN = env_int("MAX_POSTS_PER_RUN", 3)
+YT_AHEAD_HOURS = env_int("YT_AHEAD_HOURS", 30)
 DRY_RUN = ENV.get("DRY_RUN", "").strip().lower() in ("1", "true", "yes")
 POST_NOW = ENV.get("POST_NOW", "").strip()
 
@@ -274,16 +280,18 @@ def youtube_tags(r):
     return tags
 
 
-def youtube_meta(title, description, privacy, tags=None):
+def youtube_meta(title, description, privacy, tags=None, publish_at=None):
     snippet = {"title": title, "description": description, "categoryId": YT_CATEGORY,
                "defaultLanguage": YT_LANGUAGE, "defaultAudioLanguage": YT_LANGUAGE}
     if tags:
         snippet["tags"] = tags
-    return {
-        "snippet": snippet,
-        "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False,
-                   "containsSyntheticMedia": True},
-    }
+    status = {"privacyStatus": privacy, "selfDeclaredMadeForKids": False,
+              "containsSyntheticMedia": True}
+    if publish_at:
+        # YouTube makes the video public by itself at this time; it must be uploaded as private.
+        status["privacyStatus"] = "private"
+        status["publishAt"] = publish_at.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {"snippet": snippet, "status": status}
 
 
 class YouTube:
@@ -317,8 +325,8 @@ class YouTube:
             raise ApiError(f"YouTube channel check {code}: {short(j)}")
         return items[0]["snippet"]["title"] if items else "(channel ka naam nahi mila)"
 
-    def upload(self, path, title, description, privacy, tags=None):
-        meta = youtube_meta(title, description, privacy, tags)
+    def upload(self, path, title, description, privacy, tags=None, publish_at=None):
+        meta = youtube_meta(title, description, privacy, tags, publish_at)
         size = os.path.getsize(path)
         code, hdrs, raw = http(
             "POST",
@@ -449,6 +457,9 @@ def main():
         r["_when"] = when
         if when <= now:
             due.append(r)
+        elif youtube_ahead(r, now):
+            r["_ahead"] = True
+            due.append(r)
 
     if POST_NOW and not due:
         problems.append(f"POST_NOW: '{POST_NOW}' naam ki row sheet mein nahi mili")
@@ -473,8 +484,10 @@ def main():
         jobs = []
         for col, client in (("instagram_status", ig), ("youtube_status", yt)):
             word = first_word(r[col])
-            if word in ("done", "failed", "late"):
+            if word in ("done", "failed", "late", "scheduled"):
                 continue
+            if r.get("_ahead") and col != "youtube_status":
+                continue  # only YouTube is uploaded early; Instagram waits for its time
             if word == "skip" and not POST_NOW:
                 continue
             if client is None:
@@ -509,7 +522,7 @@ def main():
                     if not yt_ready:
                         log(f"  YouTube channel: {yt.login()}")
                         yt_ready = True
-                    post_youtube(yt, r, path)
+                    post_youtube(yt, r, path, r.get("_when") if r.get("_ahead") else None)
             except ApiError as e:
                 mark_error(r, col, str(e))
             except Exception as e:  # network trouble etc.
@@ -555,7 +568,20 @@ def post_instagram(ig, r, word):
     log(f"  Instagram: done {link}")
 
 
-def post_youtube(yt, r, path):
+def youtube_ahead(r, now):
+    """Upload this reel to YouTube now, scheduled for its own time?"""
+    when = r.get("_when")
+    if POST_NOW or YT_AHEAD_HOURS <= 0 or not when or when <= now:
+        return False
+    if (r.get("youtube_privacy") or "public").strip().lower() != "public":
+        return False
+    if first_word(r.get("youtube_status", "")) not in ("", "retry"):
+        return False
+    # leave a few minutes so YouTube has time to process before the publish time
+    return dt.timedelta(minutes=10) <= when - now <= dt.timedelta(hours=YT_AHEAD_HOURS)
+
+
+def post_youtube(yt, r, path, publish_at=None):
     title = (r.get("youtube_title") or "").strip() or r["reel"]
     if len(title) > 100:
         raise ApiError(f"YouTube title {len(title)} harf ka hai, 100 tak chalta hai")
@@ -565,6 +591,11 @@ def post_youtube(yt, r, path):
     privacy = (r.get("youtube_privacy") or "public").strip().lower()
     if privacy not in ("public", "unlisted", "private"):
         raise ApiError(f"youtube_privacy '{privacy}' ghalat hai (public, unlisted ya private)")
+    if publish_at:
+        link = yt.upload(path, title, desc, privacy, youtube_tags(r), publish_at)
+        r["youtube_status"] = f"scheduled | {link} | {publish_at:%d %b %Y %I:%M %p} | {stamp()}"
+        log(f"  YouTube: scheduled {link} (private ab, public {publish_at:%d %b %Y %I:%M %p} par)")
+        return
     link = yt.upload(path, title, desc, privacy, youtube_tags(r))
     r["youtube_status"] = f"done | {link} | {stamp()}"
     log(f"  YouTube: done {link} ({privacy})")
@@ -590,7 +621,7 @@ def dry_run(rows, ig, yt):
         name = (r.get("reel") or "").strip()
         if not name:
             continue
-        pending = [c for c in ("instagram_status", "youtube_status") if first_word(r.get(c, "")) not in ("done", "skip", "failed", "late")]
+        pending = [c for c in ("instagram_status", "youtube_status") if first_word(r.get(c, "")) not in ("done", "skip", "failed", "late", "scheduled")]
         if POST_NOW and name != POST_NOW:
             continue
         if not pending and not POST_NOW:
@@ -614,6 +645,10 @@ def dry_run(rows, ig, yt):
             sn, st = m["snippet"], m["status"]
             log(f"  YouTube: '{sn['title']}' ({len(sn['title'])} harf) | {st['privacyStatus']} | category {sn['categoryId']} | zabaan {sn['defaultLanguage']}"
                 f" | bachon ke liye: nahi | AI label: haan | tags: {', '.join(sn.get('tags', [])) or '-'}")
+            if youtube_ahead(r, now_pkt()):
+                log("  YouTube: abhi private upload hogi, YouTube khud waqt par public karega")
+            elif r.get("_when") and (r.get("youtube_privacy") or "public").strip().lower() == "public" and YT_AHEAD_HOURS > 0:
+                log(f"  YouTube: apne waqt se {YT_AHEAD_HOURS} ghante pehle private upload hogi, phir YouTube khud public karega")
             if not (r.get("youtube_description") or "").strip():
                 problems.append(f"{name}: youtube_description khali hai")
             if len(sn["title"]) > 100:
