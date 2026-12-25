@@ -35,6 +35,10 @@ Environment (GitHub secrets / variables):
                                        from day 50 one run a day fails, so GitHub emails a reminder
   DRY_RUN=1                            check keys, files and links; post nothing, change nothing
   POST_NOW=<reel>                      post this one row now, whatever its date (for tests)
+
+Cover: agar covers/<reel>_cover.jpg mojood ho (jaise covers/reel08_cover.jpg), to YouTube upload ke
+foran baad wohi thumbnail laga diya jata hai. Cover na lage to upload phir bhi "done/scheduled" rehti hai,
+sirf log mein likha aata hai.
 """
 
 import csv
@@ -56,6 +60,7 @@ VIDEO_DIR = os.environ.get("VIDEO_DIR", os.path.join(HERE, "videos"))
 _ALT_DIR = os.path.join(HERE, ".github", "workflows", "videos")
 if "VIDEO_DIR" not in os.environ and not os.path.isdir(VIDEO_DIR) and os.path.isdir(_ALT_DIR):
     VIDEO_DIR = _ALT_DIR
+COVER_DIR = os.environ.get("COVER_DIR", os.path.join(HERE, "covers"))
 PKT = ZoneInfo("Asia/Karachi")
 IG_HOST = "https://graph.instagram.com"
 IG_VERSION = os.environ.get("IG_API_VERSION", "v25.0")
@@ -349,6 +354,16 @@ class YouTube:
             raise ApiError(f"YouTube upload {code}: {short(j)}")
         return f"https://youtube.com/shorts/{j['id']}"
 
+    def set_thumbnail(self, video_id, path):
+        with open(path, "rb") as f:
+            data = f.read()
+        ctype = "image/png" if path.lower().endswith(".png") else "image/jpeg"
+        code, _, raw = http("POST", "https://www.googleapis.com/upload/youtube/v3/thumbnails/set",
+                            params={"videoId": video_id}, body=data,
+                            headers={"Authorization": f"Bearer {self.access}", "Content-Type": ctype})
+        if code >= 400:
+            raise ApiError(f"YouTube cover {code}: {short(as_json(raw))}")
+
 
 # ---------------------------------------------------------------- schedule
 
@@ -581,6 +596,30 @@ def youtube_ahead(r, now):
     return dt.timedelta(minutes=10) <= when - now <= dt.timedelta(hours=YT_AHEAD_HOURS)
 
 
+def cover_file(r):
+    """covers/<reel>_cover.jpg (ya .png), agar mojood ho."""
+    name = (r.get("reel") or "").strip()
+    for ext in (".jpg", ".jpeg", ".png"):
+        f = os.path.join(COVER_DIR, f"{name}_cover{ext}")
+        if name and os.path.isfile(f):
+            return f
+    return None
+
+
+def add_cover(yt, r, link):
+    """Upload ke baad cover lagao. Na lage to sirf log; upload ka status wohi rehta hai."""
+    f = cover_file(r)
+    if not f:
+        log("  YouTube cover: is reel ki cover file nahi (covers/ mein), chhor diya")
+        return
+    video_id = link.rstrip("/").split("/")[-1]
+    try:
+        yt.set_thumbnail(video_id, f)
+        log(f"  YouTube cover: laga diya ({os.path.basename(f)})")
+    except Exception as e:  # cover ki wajah se post fail nahi honi chahiye
+        log(f"  YouTube cover nahi laga: {e}")
+
+
 def post_youtube(yt, r, path, publish_at=None):
     title = (r.get("youtube_title") or "").strip() or r["reel"]
     if len(title) > 100:
@@ -595,9 +634,11 @@ def post_youtube(yt, r, path, publish_at=None):
         link = yt.upload(path, title, desc, privacy, youtube_tags(r), publish_at)
         r["youtube_status"] = f"scheduled | {link} | {publish_at:%d %b %Y %I:%M %p} | {stamp()}"
         log(f"  YouTube: scheduled {link} (private ab, public {publish_at:%d %b %Y %I:%M %p} par)")
+        add_cover(yt, r, link)
         return
     link = yt.upload(path, title, desc, privacy, youtube_tags(r))
     r["youtube_status"] = f"done | {link} | {stamp()}"
+    add_cover(yt, r, link)
     log(f"  YouTube: done {link} ({privacy})")
 
 
@@ -649,6 +690,8 @@ def dry_run(rows, ig, yt):
                 log("  YouTube: abhi private upload hogi, YouTube khud waqt par public karega")
             elif r.get("_when") and (r.get("youtube_privacy") or "public").strip().lower() == "public" and YT_AHEAD_HOURS > 0:
                 log(f"  YouTube: apne waqt se {YT_AHEAD_HOURS} ghante pehle private upload hogi, phir YouTube khud public karega")
+            cf = cover_file(r)
+            log(f"  YouTube cover: {os.path.basename(cf) if cf else 'nahi mili (bina cover ke jayegi)'}")
             if not (r.get("youtube_description") or "").strip():
                 problems.append(f"{name}: youtube_description khali hai")
             if len(sn["title"]) > 100:
