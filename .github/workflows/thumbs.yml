@@ -1,0 +1,20 @@
+name: youtube-thumbs
+# Sirf is branch par push hone par chalta hai: covers/youtube_thumbs.csv wali videos ka thumbnail lagata hai.
+on:
+  push:
+    branches: [claude/project-thread-x5c3zt]
+    paths: [covers/youtube_thumbs.csv]
+permissions:
+  contents: read
+jobs:
+  thumbs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set thumbnails
+        env:
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+        run: python3 tools/set_thumbs.py
