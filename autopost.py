@@ -37,7 +37,8 @@ Environment (GitHub secrets / variables):
   POST_NOW=<reel>                      post this one row now, whatever its date (for tests)
 
 Cover: agar covers/<reel>_cover.jpg mojood ho (jaise covers/reel08_cover.jpg), to YouTube upload ke
-foran baad wohi thumbnail laga diya jata hai. Cover na lage to upload phir bhi "done/scheduled" rehti hai,
+foran baad wohi thumbnail laga diya jata hai, aur upload ke 40 se 100 minute baad wale runs mein dobara bhi,
+kyunke YouTube video process hone ke baad foran wala cover hata kar video ki tasveer laga deta hai. Cover na lage to upload phir bhi "done/scheduled" rehti hai,
 sirf log mein likha aata hai.
 """
 
@@ -544,6 +545,9 @@ def main():
                 mark_error(r, col, f"{type(e).__name__}: {e}")
             save(fields, rows)  # save after every step, so nothing is posted twice
 
+    if yt:
+        late_covers(yt, rows, now, yt_ready)
+
     if changed:
         save(fields, rows)
     if not due:
@@ -618,6 +622,36 @@ def add_cover(yt, r, link):
         log(f"  YouTube cover: laga diya ({os.path.basename(f)})")
     except Exception as e:  # cover ki wajah se post fail nahi honi chahiye
         log(f"  YouTube cover nahi laga: {e}")
+
+
+COVER_AGAIN_MIN = (40, 100)  # upload ke itne minute baad cover dobara lagao
+
+
+def late_covers(yt, rows, now, logged_in):
+    """Upload ke foran baad laga cover YouTube processing ke baad hata deta hai, is liye
+    upload ke 40-100 minute baad wale runs mein wohi cover dobara lagao. Sheet nahi badalti."""
+    lo, hi = (dt.timedelta(minutes=m) for m in COVER_AGAIN_MIN)
+    for r in rows:
+        status = r.get("youtube_status") or ""
+        if first_word(status) not in ("done", "scheduled"):
+            continue
+        parts = [p.strip() for p in status.split("|")]
+        link = next((p for p in parts if "youtube.com/" in p), "")
+        try:
+            uploaded = dt.datetime.strptime(parts[-1], "%d %b %Y %I:%M %p").replace(tzinfo=PKT)
+        except ValueError:
+            continue
+        if not link or not (lo <= now - uploaded <= hi) or not cover_file(r):
+            continue
+        try:
+            if not logged_in:
+                log(f"YouTube channel: {yt.login()}")
+                logged_in = True
+        except Exception as e:
+            log(f"YouTube cover dobara: login nahi hua: {e}")
+            return
+        log(f"{r['reel'].strip()}: cover dobara (upload ko {int((now - uploaded).total_seconds() // 60)} minute hue)")
+        add_cover(yt, r, link)
 
 
 def post_youtube(yt, r, path, publish_at=None):
