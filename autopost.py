@@ -37,7 +37,7 @@ Environment (GitHub secrets / variables):
   POST_NOW=<reel>                      post this one row now, whatever its date (for tests)
 
 Cover: agar covers/<reel>_cover.jpg mojood ho (jaise covers/reel08_cover.jpg), to YouTube upload ke
-foran baad wohi thumbnail laga diya jata hai, aur upload ke 40 se 100 minute baad wale runs mein dobara bhi,
+foran baad wohi thumbnail laga diya jata hai, aur upload ke 40 minute se 30 ghante tak har run mein dobara bhi,
 kyunke YouTube video process hone ke baad foran wala cover hata kar video ki tasveer laga deta hai. Cover na lage to upload phir bhi "done/scheduled" rehti hai,
 sirf log mein likha aata hai.
 """
@@ -624,12 +624,13 @@ def add_cover(yt, r, link):
         log(f"  YouTube cover nahi laga: {e}")
 
 
-COVER_AGAIN_MIN = (40, 100)  # upload ke itne minute baad cover dobara lagao
+COVER_AGAIN_MIN = (40, 30 * 60)  # upload ke 40 minute se 30 ghante tak har run mein cover dobara lagao
+# (GitHub ka schedule aksar 4-6 ghante baad chalta hai, is liye chhoti khirki kaam nahi karti)
 
 
 def late_covers(yt, rows, now, logged_in):
     """Upload ke foran baad laga cover YouTube processing ke baad hata deta hai, is liye
-    upload ke 40-100 minute baad wale runs mein wohi cover dobara lagao. Sheet nahi badalti."""
+    upload ke 40 minute se 30 ghante tak har run mein wohi cover dobara lagao. Sheet nahi badalti."""
     lo, hi = (dt.timedelta(minutes=m) for m in COVER_AGAIN_MIN)
     for r in rows:
         status = r.get("youtube_status") or ""
