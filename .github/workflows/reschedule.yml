@@ -1,0 +1,19 @@
+name: youtube-reschedule
+on:
+  push:
+    branches: [claude/project-thread-4c9r1q]
+    paths: [".github/workflows/reschedule.yml", "tools/reschedule_youtube.py"]
+jobs:
+  reschedule:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reel14 ko 1 PM (PKT) par
+        env:
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          VIDEO_ID: TPU3IuDQ8hE
+          PUBLISH_AT: "2027-01-01T08:00:00Z"
+        run: python3 tools/reschedule_youtube.py
