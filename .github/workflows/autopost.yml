@@ -49,6 +49,7 @@ jobs:
           MAX_POSTS_PER_RUN: ${{ vars.MAX_POSTS_PER_RUN }}
           IG_TOKEN_DATE: ${{ vars.IG_TOKEN_DATE }}
           IG_AI_LABEL: ${{ vars.IG_AI_LABEL }}
+          IG_USER_ID: ${{ vars.IG_USER_ID }}
           GH_SECRETS_TOKEN: ${{ secrets.GH_SECRETS_TOKEN }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
           POST_NOW: ${{ github.event_name == 'workflow_dispatch' && inputs.post_now || '' }}

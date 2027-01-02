@@ -41,7 +41,9 @@ Instagram:
                                          YouTube hamesha `time` par chalta hai.
   Cover: covers/<reel>_cover.jpg ho to Instagram par bhi wahi cover lagta hai (cover_url).
   AI label: har reel par Instagram ka "AI info" label lagta hai (is_ai_generated). IG_AI_LABEL=false se band.
-  Token: har asli run mein Instagram token 60 din ke liye naya kiya jata hai (refresh_access_token). Agar
+  Facebook Login: variable IG_USER_ID (Instagram business account id) ho to graph.facebook.com istemal
+  hota hai, aur IG_ACCESS_TOKEN mein Facebook Page ka long-lived token hona chahiye (yeh khatam nahi hota).
+  Token (sirf Instagram Login): har asli run mein Instagram token 60 din ke liye naya kiya jata hai (refresh_access_token). Agar
   Instagram naya token de aur secret GH_SECRETS_TOKEN (GitHub token, "Secrets: Read and write") ho, to
   naya token khud IG_ACCESS_TOKEN secret mein likh diya jata hai.
   Make.com raat 9 baje workflow_dispatch (dry_run=false) se yeh script chalata hai, kyunke GitHub ka apna
@@ -74,7 +76,11 @@ if "VIDEO_DIR" not in os.environ and not os.path.isdir(VIDEO_DIR) and os.path.is
     VIDEO_DIR = _ALT_DIR
 COVER_DIR = os.environ.get("COVER_DIR", os.path.join(HERE, "covers"))
 PKT = ZoneInfo("Asia/Karachi")
-IG_HOST = "https://graph.instagram.com"
+# Do tareeqe: IG_USER_ID (variable) ho to Facebook Login (graph.facebook.com, Page token, kabhi khatam
+# nahi hota); na ho to Instagram Login (graph.instagram.com, 60 din ka token jo har run mein naya hota hai).
+IG_USER_ID = os.environ.get("IG_USER_ID", "").strip()
+FB_MODE = bool(IG_USER_ID)
+IG_HOST = "https://graph.facebook.com" if FB_MODE else "https://graph.instagram.com"
 IG_VERSION = os.environ.get("IG_API_VERSION", "v25.0")
 IG_AI_LABEL = os.environ.get("IG_AI_LABEL", "true").strip().lower() not in ("0", "false", "no")
 UA = "ourdeen-autopost/1.0"
@@ -218,11 +224,17 @@ class Instagram:
             err = j.get("error", j)
             msg = err.get("error_user_msg") or err.get("message") or str(err)
             if err.get("code") == 190:
-                msg = "Instagram token khatam ya ghalat hai, naya token GitHub secret IG_ACCESS_TOKEN mein daalein. (" + msg + ")"
+                msg = ("Instagram token khatam ya ghalat hai, naya " + ("Page token" if FB_MODE else "token")
+                       + " GitHub secret IG_ACCESS_TOKEN mein daalein. (" + msg + ")")
             raise ApiError(f"Instagram {code}: {short(msg)}")
         return j
 
     def login(self):
+        if FB_MODE:
+            me = self.call("GET", IG_USER_ID, fields="id,username")
+            self.user_id = me.get("id") or IG_USER_ID
+            self.username = me.get("username")
+            return self.username
         me = self.call("GET", "me", fields="user_id,username")
         self.user_id = me.get("user_id") or me.get("id")
         self.username = me.get("username")
@@ -483,6 +495,8 @@ def save_secret(name, value):
 
 def refresh_token(ig):
     """Token ko naya karo. True = token theek hai (naya ho gaya)."""
+    if FB_MODE:
+        return True  # Facebook Login ka Page token khatam nahi hota, naya karne ki zaroorat nahi
     try:
         new, days = ig.refresh()
     except ApiError as e:
