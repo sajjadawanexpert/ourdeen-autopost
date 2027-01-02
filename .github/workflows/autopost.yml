@@ -35,6 +35,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install PyNaCl (Instagram token ko secret mein save karne ke liye)
+        run: python3 -m pip install --quiet pynacl==1.5.0
+
       - name: Post due reels
         env:
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
@@ -45,6 +48,8 @@ jobs:
           MAX_LATE_HOURS: ${{ vars.MAX_LATE_HOURS }}
           MAX_POSTS_PER_RUN: ${{ vars.MAX_POSTS_PER_RUN }}
           IG_TOKEN_DATE: ${{ vars.IG_TOKEN_DATE }}
+          IG_AI_LABEL: ${{ vars.IG_AI_LABEL }}
+          GH_SECRETS_TOKEN: ${{ secrets.GH_SECRETS_TOKEN }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
           POST_NOW: ${{ github.event_name == 'workflow_dispatch' && inputs.post_now || '' }}
         run: python3 autopost.py

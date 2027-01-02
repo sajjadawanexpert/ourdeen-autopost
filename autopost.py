@@ -36,6 +36,17 @@ Environment (GitHub secrets / variables):
   DRY_RUN=1                            check keys, files and links; post nothing, change nothing
   POST_NOW=<reel>                      post this one row now, whatever its date (for tests)
 
+Instagram:
+  instagram_time     (column, optional)  Instagram ka apna waqt, jaise 9:00 PM. Khali ho to `time` wala waqt.
+                                         YouTube hamesha `time` par chalta hai.
+  Cover: covers/<reel>_cover.jpg ho to Instagram par bhi wahi cover lagta hai (cover_url).
+  AI label: har reel par Instagram ka "AI info" label lagta hai (is_ai_generated). IG_AI_LABEL=false se band.
+  Token: har asli run mein Instagram token 60 din ke liye naya kiya jata hai (refresh_access_token). Agar
+  Instagram naya token de aur secret GH_SECRETS_TOKEN (GitHub token, "Secrets: Read and write") ho, to
+  naya token khud IG_ACCESS_TOKEN secret mein likh diya jata hai.
+  Make.com raat 9 baje workflow_dispatch (dry_run=false) se yeh script chalata hai, kyunke GitHub ka apna
+  schedule ghanton der se chalta hai aur Instagram pehle se schedule nahi karne deta.
+
 Cover: agar covers/<reel>_cover.jpg mojood ho (jaise covers/reel08_cover.jpg), to YouTube upload ke
 foran baad wohi thumbnail laga diya jata hai, aur upload ke 40 minute se 30 ghante tak har run mein dobara bhi,
 kyunke YouTube video process hone ke baad foran wala cover hata kar video ki tasveer laga deta hai. Cover na lage to upload phir bhi "done/scheduled" rehti hai,
@@ -65,6 +76,7 @@ COVER_DIR = os.environ.get("COVER_DIR", os.path.join(HERE, "covers"))
 PKT = ZoneInfo("Asia/Karachi")
 IG_HOST = "https://graph.instagram.com"
 IG_VERSION = os.environ.get("IG_API_VERSION", "v25.0")
+IG_AI_LABEL = os.environ.get("IG_AI_LABEL", "true").strip().lower() not in ("0", "false", "no")
 UA = "ourdeen-autopost/1.0"
 
 ENV = os.environ
@@ -225,10 +237,25 @@ class Instagram:
         except ApiError as e:
             return str(e)
 
-    def create(self, video_url, caption):
-        j = self.call("POST", f"{self.user_id}/media", media_type="REELS", video_url=video_url,
-                      caption=caption, share_to_feed="true")
+    def create(self, video_url, caption, cover_url=None, ai_label=False):
+        params = dict(media_type="REELS", video_url=video_url, caption=caption, share_to_feed="true")
+        if cover_url:
+            params["cover_url"] = cover_url
+        if ai_label:
+            params["is_ai_generated"] = "true"
+        j = self.call("POST", f"{self.user_id}/media", **params)
         return j["id"]
+
+    def refresh(self):
+        """Long-lived token ko 60 din ke liye naya karta hai. Naya token string lautata hai."""
+        code, _, raw = http("GET", f"{IG_HOST}/refresh_access_token",
+                            params={"grant_type": "ig_refresh_token", "access_token": self.token})
+        j = as_json(raw)
+        if code >= 400 or "access_token" not in j:
+            err = j.get("error", j)
+            raise ApiError(f"Instagram token refresh {code}: {short(err.get('message') if isinstance(err, dict) else err)}")
+        days = int(j.get("expires_in", 0)) // 86400
+        return j["access_token"], days
 
     def status(self, container_id):
         j = self.call("GET", container_id, fields="status_code,status")
@@ -415,6 +442,67 @@ def first_word(status):
     return status.split("|")[0].strip().lower()
 
 
+def cover_url(r):
+    """Cover ka public link (Instagram cover_url ke liye), agar covers/ mein file ho."""
+    f = cover_file(r)
+    if not f:
+        return None
+    base = ENV.get("COVER_BASE_URL", "").strip()
+    if not base:
+        repo = ENV.get("GITHUB_REPOSITORY", "")
+        branch = ENV.get("GITHUB_REF_NAME", "main")
+        if not repo:
+            return None
+        sub = os.path.relpath(COVER_DIR, ENV.get("GITHUB_WORKSPACE", HERE)).replace(os.sep, "/")
+        base = f"https://raw.githubusercontent.com/{repo}/{branch}/{sub}"
+    return base.rstrip("/") + "/" + urllib.parse.quote(os.path.basename(f))
+
+
+def save_secret(name, value):
+    """GitHub secret ko naye value se badlo (GH_SECRETS_TOKEN chahiye, aur PyNaCl)."""
+    gh = ENV.get("GH_SECRETS_TOKEN", "").strip()
+    repo = ENV.get("GITHUB_REPOSITORY", "")
+    if not gh or not repo:
+        raise ApiError("GH_SECRETS_TOKEN secret nahi hai")
+    from base64 import b64decode, b64encode
+    from nacl import encoding, public  # workflow mein pip install pynacl
+    hdr = {"Authorization": f"Bearer {gh}", "Accept": "application/vnd.github+json",
+           "X-GitHub-Api-Version": "2022-11-28"}
+    code, _, raw = http("GET", f"https://api.github.com/repos/{repo}/actions/secrets/public-key", headers=hdr)
+    j = as_json(raw)
+    if code >= 400:
+        raise ApiError(f"GitHub secret key {code}: {short(j)}")
+    box = public.SealedBox(public.PublicKey(j["key"].encode(), encoding.Base64Encoder()))
+    sealed = b64encode(box.encrypt(value.encode())).decode()
+    code, _, raw = http("PUT", f"https://api.github.com/repos/{repo}/actions/secrets/{name}",
+                        headers=dict(hdr, **{"Content-Type": "application/json"}),
+                        body=json.dumps({"encrypted_value": sealed, "key_id": j["key_id"]}).encode())
+    if code >= 300:
+        raise ApiError(f"GitHub secret save {code}: {short(as_json(raw))}")
+
+
+def refresh_token(ig):
+    """Token ko naya karo. True = token theek hai (naya ho gaya)."""
+    try:
+        new, days = ig.refresh()
+    except ApiError as e:
+        # naye token (24 ghante se kam purane) par Instagram refresh nahi karta; yeh masla nahi
+        log(f"Instagram token refresh nahi hua: {e}")
+        return False
+    if new != ig.token:
+        try:
+            save_secret("IG_ACCESS_TOKEN", new)
+            log(f"Instagram token naya hua ({days} din) aur IG_ACCESS_TOKEN secret mein save ho gaya.")
+        except Exception as e:
+            log(f"Instagram ne naya token diya ({days} din) lekin secret mein save nahi hua: {e}. "
+                "Purana token apni muddat tak chalta rahega.")
+            return False
+        ig.token = new
+    else:
+        log(f"Instagram token naya ho gaya, ab {days} din chalega.")
+    return True
+
+
 def mark_error(row, col, err):
     prev = first_word(row[col])
     word = "failed" if prev == "retry" else "retry"
@@ -430,15 +518,16 @@ def main():
     now = now_pkt()
     log(f"Waqt (Pakistan): {now:%d %b %Y %I:%M %p}  | dry run: {DRY_RUN} | post now: {POST_NOW or '-'}")
 
-    # token age reminder
-    tdate = ENV.get("IG_TOKEN_DATE", "").strip()
-    if tdate:
+    def token_reminder():
+        tdate = ENV.get("IG_TOKEN_DATE", "").strip()
+        if not tdate:
+            return
         try:
             age = (now.date() - parse_date(tdate)).days
-            log(f"Instagram token {age} din purana hai (60 din tak chalta hai).")
-            if age >= 50 and now.hour == 9:
-                problems.append(f"Yaad dahani: Instagram token {age} din purana hai. 60 din se pehle naya token "
-                                f"IG_ACCESS_TOKEN mein daalein aur IG_TOKEN_DATE badlein.")
+            log(f"Instagram token {age} din purana hai (60 din tak chalta hai, agar refresh na ho).")
+            if age >= 50:
+                problems.append(f"Yaad dahani: Instagram token {age} din purana hai aur khud naya nahi ho saka. "
+                                f"60 din se pehle naya token IG_ACCESS_TOKEN mein daalein aur IG_TOKEN_DATE badlein.")
         except ValueError as e:
             log(f"IG_TOKEN_DATE: {e}")
 
@@ -471,7 +560,15 @@ def main():
             continue
         when = dt.datetime.combine(d, t, tzinfo=PKT)
         r["_when"] = when
-        if when <= now:
+        r["_when_ig"] = when
+        if (r.get("instagram_time") or "").strip():
+            try:
+                r["_when_ig"] = dt.datetime.combine(d, parse_time(r["instagram_time"]), tzinfo=PKT)
+            except ValueError as e:
+                log(f"{name} instagram_time: {e}")
+                problems.append(f"{name} instagram_time: {e}")
+                r["_when_ig"] = None
+        if when <= now or (r["_when_ig"] and r["_when_ig"] <= now):
             due.append(r)
         elif youtube_ahead(r, now):
             r["_ahead"] = True
@@ -492,7 +589,21 @@ def main():
     if DRY_RUN:
         return dry_run(rows, ig, yt)
 
-    ig_ready = yt_ready = False
+    ig_ready = False
+    if ig and any(first_word(r["instagram_status"]) not in ("done", "failed", "late", "skip", "scheduled")
+                  or POST_NOW for r in due):
+        try:
+            log(f"Instagram account: @{ig.login()}")
+            ig_ready = True
+            if not refresh_token(ig):
+                token_reminder()
+        except ApiError as e:
+            problems.append(str(e))
+            log(f"Instagram: {e}")
+    elif ig:
+        token_reminder()
+
+    yt_ready = False
     posted = 0
     changed = False
     for r in due:
@@ -508,7 +619,9 @@ def main():
                 continue
             if client is None:
                 continue
-            when = r.get("_when")
+            when = r.get("_when_ig") if col == "instagram_status" else r.get("_when")
+            if not POST_NOW and not r.get("_ahead") and (when is None or when > now) and word not in ("waiting", "retry"):
+                continue  # is platform ka waqt abhi nahi aaya
             if word == "" and when and not POST_NOW and now - when > dt.timedelta(hours=MAX_LATE_HOURS):
                 hours = int((now - when).total_seconds() // 3600)
                 r[col] = f"late | {hours} ghante der ho gayi, post nahi kiya. Post karna ho to yeh khana khali kar dein."
@@ -575,8 +688,28 @@ def post_instagram(ig, r, word):
             raise ApiError(f"caption {len(caption)} harf ka hai, Instagram 2200 tak leta hai")
         if caption.count("#") > 30:
             raise ApiError("caption mein 30 se zyada hashtags hain")
-        container = ig.create(url, caption)
-        log(f"  Instagram container: {container}")
+        cover = cover_url(r)
+        if cover:
+            try:
+                check_public(cover)
+            except ApiError as e:
+                problems.append(f"{r['reel']}: cover ka link nahi khula, reel video ke frame wale cover se gayi: {e}")
+                cover = None
+        else:
+            log("  Instagram cover: covers/ mein is reel ka cover nahi, Instagram video ka frame lagayega")
+        try:
+            container = ig.create(url, caption, cover, IG_AI_LABEL)
+        except ApiError as e:
+            text = str(e).lower()
+            if "cover" in text and cover:
+                problems.append(f"{r['reel']}: Instagram ne cover qubool nahi kiya ({e}), bina cover ke bheja")
+                container = ig.create(url, caption, None, IG_AI_LABEL)
+            elif "is_ai_generated" in text and IG_AI_LABEL:
+                problems.append(f"{r['reel']}: Instagram ne AI label qubool nahi kiya ({e}), bina label ke bheja")
+                container = ig.create(url, caption, cover, False)
+            else:
+                raise
+        log(f"  Instagram container: {container} | cover: {'haan' if cover else 'nahi'} | AI label: {'haan' if IG_AI_LABEL else 'nahi'}")
     state = ig.wait(container)
     if state == "IN_PROGRESS":
         r[col] = f"waiting | {container} | {stamp()}"
@@ -682,6 +815,8 @@ def dry_run(rows, ig, yt):
     if ig:
         try:
             log(f"Instagram OK: @{ig.login()} (id {ig.user_id})")
+            if ig.username and ig.username.lower() != "ourdeen_journey":
+                problems.append(f"Instagram token @{ig.username} ka hai, ourdeen_journey ka nahi")
             log(f"Instagram post limit: {ig.quota()}")
         except ApiError as e:
             problems.append(str(e))
@@ -716,6 +851,20 @@ def dry_run(rows, ig, yt):
             except ApiError as e:
                 problems.append(str(e))
                 log(f"  {e}")
+        if "instagram_status" in pending:
+            ig_time = (r.get("instagram_time") or "").strip() or r.get("time")
+            cu = cover_url(r)
+            log(f"  Instagram: {r.get('date')} {ig_time} | AI label: {'haan' if IG_AI_LABEL else 'nahi'}"
+                f" | caption {len(r.get('instagram_caption') or '')} harf")
+            if cu:
+                try:
+                    check_public(cu)
+                    log(f"  Instagram cover link OK: {cu}")
+                except ApiError as e:
+                    problems.append(f"{name}: cover link: {e}")
+                    log(f"  Instagram cover: {e}")
+            else:
+                log("  Instagram cover: nahi mili (video ka frame lagega)")
         if "youtube_status" in pending:
             m = youtube_meta((r.get("youtube_title") or "").strip() or name, "", (r.get("youtube_privacy") or "public").strip().lower(), youtube_tags(r))
             sn, st = m["snippet"], m["status"]
